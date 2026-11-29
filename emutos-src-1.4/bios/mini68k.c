@@ -457,6 +457,7 @@ int mini68k_get_disk_boards(struct mini68k_board *boards)
 void mini68k_machine_init(void)
 {
     KDEBUG(("mini68k_machine_init()\n"));
+    mini68k_dsky_init();        /* boot messages on the DSKY, if there is one */
     mini68k_uart_init();
 }
 

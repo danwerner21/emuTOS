@@ -66,6 +66,18 @@
 #include "../cli/clistub.h"
 #endif
 
+/* Boot stage messages on a front panel display (the Mini-M68k's DSKY) */
+#ifdef MACHINE_MINI68K
+#include "mini68k.h"
+#define BOOT_PANEL(text)        mini68k_dsky_text(text)
+#define BOOT_PANEL_FILE(name)   mini68k_dsky_file(name)
+#define BOOT_PANEL_DONE(text)   mini68k_dsky_done(text)
+#else
+#define BOOT_PANEL(text)
+#define BOOT_PANEL_FILE(name)
+#define BOOT_PANEL_DONE(text)
+#endif
+
 
 
 /*==== Defines ============================================================*/
@@ -249,6 +261,7 @@ static void bios_init(void)
     machine_init();     /* initialise machine-specific stuff */
 
     /* Initialize the BIOS memory management */
+    BOOT_PANEL("MEMorY");
     KDEBUG(("bmem_init()\n"));
     bmem_init();
 
@@ -322,6 +335,7 @@ static void bios_init(void)
      * Initialize the screen mode
      * Must be done before calling linea_init().
      */
+    BOOT_PANEL("vidEo");
     KDEBUG(("screen_init_mode()\n"));
     screen_init_mode(); /* detect monitor type, ... */
 
@@ -379,6 +393,7 @@ static void bios_init(void)
      * routines work), even though we haven't yet initialised the sound &
      * keyboard repeat stuff.
      */
+    BOOT_PANEL("tiMEr");
     KDEBUG(("init_system_timer()\n"));
     init_system_timer();
 
@@ -424,6 +439,7 @@ static void bios_init(void)
 #endif
 
     /* Initialize the RS-232 port(s) */
+    BOOT_PANEL("SEriAL");
     KDEBUG(("chardev_init()\n"));
     chardev_init();     /* Initialize low-memory bios vectors */
     boot_status |= CHARDEV_AVAILABLE;   /* track progress */
@@ -449,6 +465,7 @@ static void bios_init(void)
      * Initialise the two ACIA devices (MIDI and KBD), then initialise
      * the associated IORECs & vectors
      */
+    BOOT_PANEL("KEYbrd");
     KDEBUG(("kbd_init()\n"));
     kbd_init();         /* init keyboard, disable mouse and joystick */
     KDEBUG(("midi_init()\n"));
@@ -461,6 +478,7 @@ static void bios_init(void)
     /* Enable 50 Hz processing */
     timer_c_sieve = 0x1111;
 
+    BOOT_PANEL("dELAY");
     KDEBUG(("calibrate_delay()\n"));
     calibrate_delay();  /* determine values for delay() function */
                         /*  - requires interrupts to be enabled  */
@@ -499,6 +517,7 @@ static void bios_init(void)
         }
     }
 
+    BOOT_PANEL("diSKS");
     KDEBUG(("blkdev_init()\n"));
     blkdev_init();      /* floppy and harddisk initialisation */
     KDEBUG(("after blkdev_init()\n"));
@@ -507,6 +526,7 @@ static void bios_init(void)
 
     KDEBUG(("parport_init()\n"));
     parport_init();     /* parallel port */
+    BOOT_PANEL("CLoCK");
     KDEBUG(("clock_init()\n"));
     clock_init();       /* init clock */
     KDEBUG(("after clock_init()\n"));
@@ -532,6 +552,7 @@ static void bios_init(void)
      * as this is always true. */
     exec_os = os_header.os_magic->gm_init;
 
+    BOOT_PANEL("GEMdoS");
     KDEBUG(("osinit_before_xmaddalt()\n"));
     osinit_before_xmaddalt();   /* initialize BDOS (part 1) */
     KDEBUG(("after osinit_before_xmaddalt()\n"));
@@ -685,6 +706,7 @@ static void run_auto_program(const char* filename)
     strcat(path, filename);
 
     KDEBUG(("Loading %s ...\n", path));
+    BOOT_PANEL_FILE(filename);
     Pexec(PE_LOADGO, path, "", NULL);
     KDEBUG(("[OK]\n"));
 }
@@ -801,12 +823,22 @@ void biosmain(void)
     show_initinfo = FIRST_BOOT;
 #endif
 
-    if (show_initinfo)
+    if (show_initinfo) {
+        BOOT_PANEL("HELLo");
         bootdev = initinfo(&shiftbits); /* show the welcome screen */
-    else
+    } else
         shiftbits = kbshift(-1);
 
     KDEBUG(("bootdev = %d\n", bootdev));
+#ifdef MACHINE_MINI68K
+    {
+        char msg[9];
+
+        strcpy(msg, "boot    ");
+        msg[7] = (char)('A' + bootdev); /* the boot drive letter */
+        BOOT_PANEL(msg);
+    }
+#endif
 
     if (shiftbits & MODE_ALT)
         bootflags |= BOOTFLAG_SKIP_HDD_BOOT;
@@ -838,10 +870,12 @@ void biosmain(void)
     }
 #endif
 
+    BOOT_PANEL("Auto");
     autoexec();                 /* autoexec PRGs from AUTO folder */
 
     /* clear commandline */
 
+    BOOT_PANEL_DONE("rEAdY");
     if(cmdload != 0) {
         /*
          * Pexec a program called COMMAND.PRG
@@ -869,6 +903,7 @@ void biosmain(void)
     cprintf("\033f");
 
     kcprintf(_("System halted!\n"));
+    BOOT_PANEL_DONE("HALtEd");
     halt();
 }
 

@@ -36,6 +36,7 @@ Each row is confirmed. The last column says how it shaped the port.
 | Video | VERA card: VERA at ports `0x80`–`0x9F`; the firmware version reads 48.156.1, which looks wrong | The screen for EmuTOS (Phases 2 and 4) and fVDI (Phase 5). Reads of the data ports don't auto-increment on this card (see the README), so the address is written before every read. VSYNC is polled from the timer; the VERA IRQ reaches NS32202 IR0 but isn't used. |
 | Keyboard and mouse | VT82C42 (8042 compatible) on the VERA card, ports `0xA0`–`0xA1` | PS/2 keyboard and mouse, polled from the timer. The card's interrupt jumpers only offer IR0, which the VERA already has. |
 | Printer | PC-style parallel port on the VERA card, ports `0xA4`–`0xA6` | `bios/parport.c`. V1.1 cards need a wire for the strobe (see the README). |
+| Front panel | DSKY: 8279 (8279-5) at ports `0x06`–`0x07`, 2 MHz oscillator; 8 digits, LEDs D1–D32, beeper, keypad. Segment and LED drivers are active low; every 8279 Clear command must carry the all-ones blanking code | `bios/dsky_mini68k.c` shows each boot stage on the digits, so a hang leaves the last stage on the panel. EmuTOS drives the 8279 itself, because it replaces the board BIOS and its DSKY calls (TRAP #8, 24–31, in the DSKY-enabled BIOS 10.3). |
 | Bus errors | No bus-error timeout: unmapped reads return garbage | All hardware probes are compiled out (`CONF_ATARI_HARDWARE 0`). |
 
 ## How EmuTOS runs on the board

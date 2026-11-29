@@ -108,6 +108,15 @@ WORD mini68k_flopfmt(const UBYTE *ids, WORD dev, WORD track, WORD side,
 
 extern volatile BOOL mini68k_fdc_active;   /* a floppy transfer is in progress */
 
+/* DSKY front panel (8279) boot messages, defined in dsky_mini68k.c */
+#define MINI68K_DSKY_PORT   0x06    /* data; command/status at 0x07 */
+BOOL mini68k_dsky_init(void);       /* detect, set up, "EtoS 1.4" */
+BOOL mini68k_dsky_present(void);
+void mini68k_dsky_text(const char *text);   /* a boot stage */
+void mini68k_dsky_file(const char *name);   /* a file name, no extension */
+void mini68k_dsky_done(const char *text);   /* last message, busy LED off */
+void mini68k_dsky_panic(WORD exception);    /* 0 = panic(), else vector */
+
 /* VERA video card, defined in vera_mini68k.c and vera_mini68k2.S */
 #define MINI68K_VERA_PORT   0x80    /* ECB ports 0x80-0x9f */
 BOOL mini68k_vera_init(void);       /* detect and set up ST high */

@@ -943,7 +943,7 @@ int v[];
 
 static void test_vram_diag()
 {
-    int i, a[16], b[16], c[16], d[3], keep[16];
+    int i, a[16], b[16], c[16], d[3], e[6], keep[16];
 
     printf("\nVRAM access diagnostic, addresses 0-15 (each line should count up)\n");
 
@@ -983,6 +983,28 @@ static void test_vram_diag()
     d[1] = inb(V_ADDR_M);
     d[2] = inb(V_ADDR_L);
 
+    /*
+     * E: the VERA latches the register number when a read starts and
+     * applies the side effect when it ends. If the register number is
+     * overwritten in between, the step lands elsewhere: with both
+     * addresses stepping, see whether ADDR1 moved instead of ADDR0.
+     */
+    IO(V_CTRL) = 1;                     /* ADDRSEL = 1: ADDR1 = 000100 */
+    IO(V_ADDR_L) = 0x00;
+    IO(V_ADDR_M) = 0x01;
+    IO(V_ADDR_H) = INC1;
+    vera_addr(0L, INC1);
+    for (i = 0; i < 16; i++)
+        (void)inb(V_DATA0);
+    e[0] = inb(V_ADDR_H) & 1;
+    e[1] = inb(V_ADDR_M);
+    e[2] = inb(V_ADDR_L);
+    IO(V_CTRL) = 1;
+    e[3] = inb(V_ADDR_H) & 1;
+    e[4] = inb(V_ADDR_M);
+    e[5] = inb(V_ADDR_L);
+    IO(V_CTRL) = 0;
+
     for (i = 0; i < 16; i++) {
         vera_addr((long)i, 0);
         IO(V_DATA0) = keep[i];
@@ -994,9 +1016,36 @@ static void test_vram_diag()
     show16("C. the same bytes read with auto-increment:", c);
     printf("D. address after the 16 reads of C: %02x%02x%02x (expected 000010)\n",
            d[0], d[1], d[2]);
+    printf("E. 16 reads of DATA0: ADDR0 %02x%02x%02x (expected 000010), ADDR1 %02x%02x%02x (expected 000100)\n",
+           e[0], e[1], e[2], e[3], e[4], e[5]);
 
     printf("If A is wrong: VRAM data path. If only B is wrong: writes step wrongly.\n");
     printf("If only C or D is wrong: reads step wrongly (e.g. a doubled RD pulse).\n");
+}
+
+/*
+ * s. Scope loop: DATA0 reads with auto-increment, nonstop, for watching
+ *    J1's CS and RD. Every 256 reads the address is checked; the count
+ *    of passes where it stepped is shown at the end.
+ */
+static void test_scope_loop()
+{
+    long passes = 0, stepped = 0;
+    int i;
+
+    printf("\nReading DATA0 in a loop; any key stops\n");
+    vera_hold();
+    while (!key_waiting()) {
+        vera_addr(0L, INC1);
+        for (i = 0; i < 256; i++)
+            (void)inb(V_DATA0);
+        passes++;
+        if (inb(V_ADDR_L) != 0 || inb(V_ADDR_M) != 0)
+            stepped++;
+    }
+    (void)Bconin(2);
+    vera_release();
+    printf("  %ld passes of 256 reads, address moved in %ld\n", passes, stepped);
 }
 
 /*
@@ -1094,6 +1143,7 @@ main()
         printf("  8  Printer handshake (strobe polarity)\n");
         printf("  9  Printer pins (for measuring, nothing connected)\n");
         printf("  p  Mouse pointer: palette and sprite 0\n");
+        printf("  s  Scope loop: DATA0 reads nonstop\n");
         printf("  r  Reset VERA\n");
         printf("  q  Quit\n");
         printf("Choice: ");
@@ -1111,6 +1161,7 @@ main()
         case '8': test_lpt_handshake(); break;
         case '9': test_lpt_pins(); break;
         case 'p': case 'P': test_pointer(); break;
+        case 's': case 'S': test_scope_loop(); break;
         case 'r': case 'R': reset_vera(); break;
         case 'q': case 'Q':
             Super(ssp);

@@ -24,6 +24,7 @@ EmuTOS boots on the board from a CF card and runs the GEM desktop on a VERA vide
 | VERA card: sound | VERA PSG | (through the VERA) | Working: an emulated YM2149 played on the PSG, for the bell, key click, `Dosound` and `Giaccess`; `ZSMPLAY` plays chiptunes on all 16 voices |
 | VERA card: keyboard and mouse | VT82C42 (8042 compatible), polled | `0xA0`–`0xA1` | Working: keyboard and mouse |
 | VERA card: parallel port | PC-style printer port | `0xA4`–`0xA6` | Working (`bios/parport.c`); V1.1 cards need the strobe wire (see below) |
+| DSKY front panel | 8279 display/keypad controller | `0x06`–`0x07` | Boot messages: each boot stage is shown on the 8 digits, so a hang leaves the last stage on the panel; LED D31 is lit while EmuTOS boots. Optional |
 | Dual DMA IDE | — | — | Not supported |
 
 The MF/PIC board is required, at base port `0x40`. The VERA card is needed for the desktop.
@@ -122,6 +123,27 @@ Once the desktop works, you can add fVDI for 16 colours at 640×400. See [fVDI](
 | EmuCON instead of the desktop, with a VERA card fitted | EmuTOS was built without `WITH_AES=1` |
 | A "Panic: Address Error" with misc=0000 when starting a program | The program probes for Atari hardware; see [Known bugs](#known-bugs-and-limitations) |
 
+**With a DSKY front panel** (8279 at port `0x06`), EmuTOS shows each boot stage on the panel's digits, and LED D31 stays lit until the boot is done. If the boot hangs, the panel shows the stage it stopped in:
+
+| Panel | Stage |
+| --- | --- |
+| `EtoS 1.4` | EmuTOS has started and found the panel |
+| `MEMorY` | Memory set-up |
+| `vidEo` | Screen: VERA detection and mode |
+| `tiMEr` | The 200 Hz system timer |
+| `SEriAL` | Serial port |
+| `KEYbrd` | PS/2 keyboard and mouse |
+| `dELAY` | Delay-loop calibration (needs the timer interrupt) |
+| `diSKS` | Disk detection: IDE, SD cards, floppies |
+| `CLoCK` | The DS1302 clock |
+| `GEMdoS` | GEMDOS start-up |
+| `HELLo` | The welcome screen |
+| `boot   C` | The boot drive |
+| `Auto`, then each program's name | Programs in `\AUTO\`, such as `FVDI` |
+| `rEAdY` | The desktop or EmuCON is starting; LED D31 goes out |
+| `PAnIC`, or `Err` and a number | A panic, or an exception (2 = bus error, 3 = address error, 4 = illegal instruction …) |
+| `HALtEd` | EmuTOS has stopped |
+
 ### Build options
 
 - `WITH_AES=1` includes the GEM desktop. Without it, EmuTOS starts the EmuCON shell on the serial console, and the image is smaller.
@@ -201,6 +223,7 @@ All changes to EmuTOS are inside `MACHINE_MINI68K` (or `CONF_WITH_VERA_DIRECT`) 
 | `vdi/vdi_vera.c` | Direct mode: VDI rectangle fill and fast text, in 1, 2 and 4 bits per pixel |
 | `bios/kbd_mini68k.c` | PS/2 keyboard and mouse through the VT82C42 on the VERA card |
 | `bios/ym_mini68k.c` | Emulated YM2149 registers, played on the VERA's PSG |
+| `bios/dsky_mini68k.c` | DSKY front panel: detection, and the boot stage messages; `PAnIC` or `Err` and the exception number on a panic |
 | `tools/mkelf68k.c` | Host tool that wraps `emutos.img` in an ELF file for the BIOS loader |
 
 ### Modified EmuTOS files
@@ -213,10 +236,11 @@ All changes to EmuTOS are inside `MACHINE_MINI68K` (or `CONF_WITH_VERA_DIRECT`) 
 | `include/config.h` | Machine defaults: Atari hardware off, serial console, IDE and SD on, YM2149 emulation on, `CONF_WITH_VERA_DIRECT`, ST-RAM size |
 | **System** | |
 | `bios/machine.c` | Machine set-up call and the machine name ("RetroBrew Mini-M68k") |
+| `bios/bios.c` | Boot stage messages on the DSKY front panel (`BOOT_PANEL`) |
 | `bios/mfp.c` | Starts the NS32202 system timer instead of the MFP's |
 | `bios/delay.c` | Delay loops calibrated against the 200 Hz timer |
 | `bios/clock.c` | Date and time from the DS1302 on the MF/PIC |
-| `bios/kprint.c` | Debug output straight to the MF/PIC UART |
+| `bios/kprint.c` | Debug output straight to the MF/PIC UART; a panic is also shown on the DSKY front panel |
 | `bios/serport.c` | Console UART and `Rsconf` on the MF/PIC's 16550 |
 | **Disks** | |
 | `bios/ide.c` | IDE register access through the 82C55 (PPIDE); one interface per MF/PIC or DiskIO board, from the BIOS board list |
@@ -267,6 +291,7 @@ Compared with Rob Gowin's fVDI fork (`xosera` branch):
 | `DISKBNCH.C` | Disk speed test: raw sector reads, file write and file read |
 | `SECDUMP.C` | Hex dump of a physical sector, with its partition table: `secdump 26` |
 | `VERATEST.C` | VERA card test: registers, VRAM, a 640x400 test card, vertical blank, keyboard and mouse, parallel port, VRAM access diagnostic. Runs under EmuTOS, with or without fVDI: it saves and restores the screen around the tests that overwrite it, and borrows the keyboard controller for the keyboard test |
+| `DSKYTEST.C` | DSKY front panel test: the 8279 and its display RAM, segments, hex digits, LEDs, beeper and keypad: `dskytest` (port 06), or `dskytest -n` to read the status without setting the 8279 up first |
 
 ## Known bugs and limitations
 

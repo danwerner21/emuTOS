@@ -337,6 +337,11 @@ void dopanic(const char *fmt, ...)
 
     MAYBE_UNUSED(sr);
 
+#ifdef MACHINE_MINI68K
+    /* "PAnIC", or "Err" and the exception number, on the front panel */
+    mini68k_dsky_panic(proc_lives == 0x12345678 ? (WORD)proc_enum : 0);
+#endif
+
     /* hide cursor, new line, new line */
     cprintf("\033f\033v\n\n");
     /* TODO use sane screen settings (color, address) */

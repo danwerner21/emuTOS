@@ -1024,6 +1024,335 @@ static void test_vram_diag()
 }
 
 /*
+ * x. Sequential read stress test. 4096 bytes of VRAM (the top of the
+ * screen, saved and restored) get a known pattern; then they are read
+ * many times through DATA0 with an increment of 1, by a tight loop like
+ * the fVDI driver's: MOVE.B (A1),(A0)+ / DBRA. Every byte is checked, and
+ * where the address ended up. A read that steps the address twice shows
+ * up as the next byte ("skipped"), one that doesn't step it as the same
+ * byte again ("repeated"). Run with interrupts on, then off.
+ */
+#define SEQ_BYTES   4096
+#define SEQ_PASSES  20
+
+static unsigned char seq_buf[SEQ_BYTES], seq_keep[SEQ_BYTES];
+static short seq_code[16];
+
+static int seq_expect(i)
+int i;
+{
+    return (i ^ (i >> 8) ^ 0x5a) & 0xff;
+}
+
+static void build_seq(ints_off)
+int ints_off;
+{
+    int n = 0;
+
+    seq_code[n++] = 0x206f;             /* movea.l 4(sp),a0: buffer */
+    seq_code[n++] = 0x0004;
+    seq_code[n++] = 0x226f;             /* movea.l 8(sp),a1: DATA0 */
+    seq_code[n++] = 0x0008;
+    if (ints_off) {
+        seq_code[n++] = 0x40e7;         /* move.w sr,-(sp) */
+        seq_code[n++] = 0x007c;         /* ori.w #$0700,sr */
+        seq_code[n++] = 0x0700;
+    }
+    seq_code[n++] = 0x323c;             /* move.w #SEQ_BYTES-1,d1 */
+    seq_code[n++] = SEQ_BYTES - 1;
+    seq_code[n++] = 0x10d1;             /* loop: move.b (a1),(a0)+ */
+    seq_code[n++] = 0x51c9;             /* dbra d1,loop */
+    seq_code[n++] = 0xfffc;
+    if (ints_off)
+        seq_code[n++] = 0x46df;         /* move.w (sp)+,sr */
+    seq_code[n] = 0x4e75;               /* rts */
+}
+
+static void test_seq_reads()
+{
+    long errors[2], skipped[2], repeated[2], bad_end[2];
+    int mode, pass, i, first_shown = 0;
+    long end;
+    void (*fn)();
+
+    printf("\nSequential read stress: %d passes of %d bytes, interrupts on, then off\n",
+           SEQ_PASSES, SEQ_BYTES);
+    fn = (void (*)())seq_code;
+    vera_hold();
+
+    for (i = 0; i < SEQ_BYTES; i++) {   /* keep the screen bytes */
+        vera_addr((long)i, 0);
+        seq_keep[i] = inb(V_DATA0);
+    }
+    vera_addr(0L, INC1);
+    for (i = 0; i < SEQ_BYTES; i++)
+        IO(V_DATA0) = seq_expect(i);
+
+    for (mode = 0; mode < 2; mode++) {
+        errors[mode] = skipped[mode] = repeated[mode] = bad_end[mode] = 0;
+        build_seq(mode);
+        for (pass = 0; pass < SEQ_PASSES; pass++) {
+            vera_addr(0L, INC1);
+            (*fn)(seq_buf, io_base + V_DATA0);
+            end = ((long)(inb(V_ADDR_H) & 1) << 16) | ((long)inb(V_ADDR_M) << 8) | inb(V_ADDR_L);
+            if (end != SEQ_BYTES)
+                bad_end[mode]++;
+            for (i = 0; i < SEQ_BYTES; i++) {
+                if (seq_buf[i] == seq_expect(i))
+                    continue;
+                errors[mode]++;
+                if (i + 1 < SEQ_BYTES && seq_buf[i] == seq_expect(i + 1))
+                    skipped[mode]++;
+                else if (i > 0 && seq_buf[i] == seq_expect(i - 1))
+                    repeated[mode]++;
+                if (!first_shown) {
+                    first_shown = 1;
+                    printf("  first error: pass %d, byte %d: read %02x, expected %02x (next %02x, previous %02x)\n",
+                           pass, i, seq_buf[i], seq_expect(i),
+                           seq_expect(i + 1), i ? seq_expect(i - 1) : 0);
+                }
+                break;      /* the rest of this pass is shifted: count it once */
+            }
+        }
+    }
+
+    for (i = 0; i < SEQ_BYTES; i++) {   /* put the screen back */
+        vera_addr((long)i, 0);
+        IO(V_DATA0) = seq_keep[i];
+    }
+    vera_release();
+
+    printf("                 passes with an error  skipped  repeated  wrong end address\n");
+    for (mode = 0; mode < 2; mode++)
+        printf("  interrupts %s   %6ld           %6ld   %6ld    %6ld\n",
+               mode ? "off" : "on ", errors[mode], skipped[mode], repeated[mode], bad_end[mode]);
+    printf("All 0: sequential reads are reliable here.\n");
+}
+
+/*
+ * z. Driver-like read patterns. 64 rows of 128 bytes (8K at the top of
+ * the screen, saved and restored) get a known pattern; then each row is
+ * read as the fVDI driver reads a screen row: the address is set, the
+ * row is read with an increment of 1, and (in two of the variants) the
+ * row is written back through ADDR1/DATA1, as a blit writes its
+ * destination row. The read loop is either MOVE.B/DBRA, as in test x, or
+ * the driver's 16 times unrolled MOVE.B, whose reads come closer together.
+ */
+#define Z_ROW       128
+#define Z_ROWS      64
+#define Z_PASSES    5
+
+static unsigned char z_keep[Z_ROW * Z_ROWS], z_buf[Z_ROW];
+static short z_loop[12], z_unroll[28];
+
+static void build_z()
+{
+    int n, i;
+
+    /* rd(buf, data0, count): count bytes, MOVE.B (A1),(A0)+ / DBRA */
+    n = 0;
+    z_loop[n++] = 0x206f; z_loop[n++] = 0x0004;     /* movea.l 4(sp),a0 */
+    z_loop[n++] = 0x226f; z_loop[n++] = 0x0008;     /* movea.l 8(sp),a1 */
+    z_loop[n++] = 0x322f; z_loop[n++] = 0x000e;     /* move.w 14(sp),d1 */
+    z_loop[n++] = 0x5341;                           /* subq.w #1,d1 */
+    z_loop[n++] = 0x10d1;                           /* move.b (a1),(a0)+ */
+    z_loop[n++] = 0x51c9; z_loop[n++] = 0xfffc;     /* dbra d1,-4 */
+    z_loop[n] = 0x4e75;                             /* rts */
+
+    /* the same, 16 MOVE.B per loop (count a multiple of 16) */
+    n = 0;
+    z_unroll[n++] = 0x206f; z_unroll[n++] = 0x0004;
+    z_unroll[n++] = 0x226f; z_unroll[n++] = 0x0008;
+    z_unroll[n++] = 0x322f; z_unroll[n++] = 0x000e;
+    z_unroll[n++] = 0xe849;                         /* lsr.w #4,d1 */
+    z_unroll[n++] = 0x5341;                         /* subq.w #1,d1 */
+    for (i = 0; i < 16; i++)
+        z_unroll[n++] = 0x10d1;
+    z_unroll[n++] = 0x51c9; z_unroll[n++] = 0xffde; /* dbra d1,-34 */
+    z_unroll[n] = 0x4e75;
+}
+
+static int z_expect(i)
+int i;
+{
+    return (i * 7 + (i >> 7) * 13 + 0x33) & 0xff;
+}
+
+static void test_driver_reads()
+{
+    static char *name[4] = {
+        "DBRA loop,     no writes  ",
+        "unrolled loop, no writes  ",
+        "DBRA loop,     row writes ",
+        "unrolled loop, row writes "
+    };
+    long bad_rows[4], zb;
+    int v, pass, row, i, base, bank, first_shown = 0;
+    void (*fn)();
+
+    printf("\nDriver-like reads: %d passes of %d rows of %d bytes, at VRAM 0 and 12000\n",
+           Z_PASSES, Z_ROWS, Z_ROW);
+    build_z();
+    vera_hold();
+
+  for (bank = 0; bank < 2; bank++) {
+    zb = bank ? 0x12000L : 0L;          /* bank 1: the lower half of a 640x400 screen */
+    for (i = 0; i < Z_ROW * Z_ROWS; i++) {  /* keep the screen bytes */
+        vera_addr(zb + i, 0);
+        z_keep[i] = inb(V_DATA0);
+    }
+    vera_addr(zb, INC1);
+    for (i = 0; i < Z_ROW * Z_ROWS; i++)
+        IO(V_DATA0) = z_expect(i);
+
+    for (v = 0; v < 4; v++) {
+        bad_rows[v] = 0;
+        fn = (void (*)())((v & 1) ? z_unroll : z_loop);
+        for (pass = 0; pass < Z_PASSES; pass++)
+            for (row = 0; row < Z_ROWS; row++) {
+                base = row * Z_ROW;
+                vera_addr(zb + base, INC1);
+                (*fn)(z_buf, io_base + V_DATA0, (long)Z_ROW);
+                IO(V_ADDR_H) = 0;           /* no increment, as the driver leaves it */
+                for (i = 0; i < Z_ROW; i++)
+                    if (z_buf[i] != z_expect(base + i))
+                        break;
+                if (i < Z_ROW) {
+                    bad_rows[v]++;
+                    if (!first_shown) {
+                        first_shown = 1;
+                        printf("  first error: bank %d, %s pass %d, row %d, byte %d: read %02x, expected %02x (next %02x)\n",
+                               bank, name[v], pass, row, i, z_buf[i], z_expect(base + i),
+                               z_expect(base + i + 1));
+                    }
+                }
+                if (v >= 2) {               /* write the row back, through ADDR1 */
+                    IO(V_CTRL) = 1;
+                    IO(V_ADDR_L) = (zb + base) & 0xff;
+                    IO(V_ADDR_M) = ((zb + base) >> 8) & 0xff;
+                    IO(V_ADDR_H) = INC1 | (int)(((zb + base) >> 16) & 1);
+                    IO(V_CTRL) = 0;
+                    for (i = 0; i < Z_ROW; i++)
+                        IO(V_DATA1) = z_expect(base + i);
+                }
+            }
+    }
+
+    for (i = 0; i < Z_ROW * Z_ROWS; i++) {  /* put the screen back */
+        vera_addr(zb + i, 0);
+        IO(V_DATA0) = z_keep[i];
+    }
+
+    printf("  VRAM %05lx: read loop  writes     rows with an error (of %d)\n", zb, Z_PASSES * Z_ROWS);
+    for (v = 0; v < 4; v++)
+        printf("  %s  %6ld\n", name[v], bad_rows[v]);
+  }
+    vera_release();
+}
+
+/*
+ * f. Random driver-like accesses. 16K of VRAM (8K at 0, 8K at 12000, in
+ * both banks; saved and restored) get a known pattern. Then, in random
+ * order: read runs from random addresses with random lengths, the way the
+ * driver does them (ADDR_L, ADDR_M, ADDR_H with increment 1, read, ADDR_H
+ * back to no increment); single-byte reads the same way (a blit's edge
+ * bytes); and write runs through ADDR1/DATA1 to random places, writing
+ * back the pattern. Every byte read is checked; the first errors are shown
+ * with the run they were in.
+ */
+#define F_AREA      8192
+#define F_OPS       4000
+
+static unsigned char f_keep[2][F_AREA], f_buf[512];
+static unsigned long f_seed = 12345;
+
+static int f_rand(n)                    /* 0 .. n-1 */
+int n;
+{
+    f_seed = f_seed * 1103515245L + 12345L;
+    return (int)((f_seed >> 16) & 0x7fff) % n;
+}
+
+static long f_addr(i)                   /* pattern index 0..16383 to VRAM */
+int i;
+{
+    return i < F_AREA ? (long)i : 0x12000L + (i - F_AREA);
+}
+
+static void test_random_reads()
+{
+    long errors = 0, runs = 0, bytes = 0, a;
+    int op, i, k, len, start, shown = 0;
+    void (*fn)();
+
+    printf("\nRandom driver-like accesses: %d operations\n", F_OPS);
+    build_z();
+    fn = (void (*)())z_loop;
+    vera_hold();
+
+    for (k = 0; k < 2; k++)
+        for (i = 0; i < F_AREA; i++) {
+            vera_addr(f_addr(k * F_AREA + i), 0);
+            f_keep[k][i] = inb(V_DATA0);
+        }
+    for (i = 0; i < 2 * F_AREA; i++) {
+        vera_addr(f_addr(i), 0);
+        IO(V_DATA0) = z_expect(i);
+    }
+
+    for (op = 0; op < F_OPS; op++) {
+        k = f_rand(4);
+        if (k == 3) {                   /* a write run through ADDR1 */
+            len = 1 + f_rand(320);
+            start = f_rand(2 * F_AREA - len);
+            if (start < F_AREA && start + len > F_AREA)
+                start = F_AREA;         /* not across the two areas */
+            a = f_addr(start);
+            IO(V_CTRL) = 1;
+            IO(V_ADDR_L) = a & 0xff;
+            IO(V_ADDR_M) = (a >> 8) & 0xff;
+            IO(V_ADDR_H) = INC1 | (int)((a >> 16) & 1);
+            IO(V_CTRL) = 0;
+            for (i = 0; i < len; i++)
+                IO(V_DATA1) = z_expect(start + i);
+            continue;
+        }
+        len = (k == 2) ? 1 : 1 + f_rand(320);   /* edge byte, or a run */
+        start = f_rand(2 * F_AREA - len);
+        if (start < F_AREA && start + len > F_AREA)
+            start = F_AREA;
+        a = f_addr(start);
+        IO(V_CTRL) = 0;
+        IO(V_ADDR_L) = a & 0xff;        /* as the driver: L, M, H + increment */
+        IO(V_ADDR_M) = (a >> 8) & 0xff;
+        IO(V_ADDR_H) = INC1 | (int)((a >> 16) & 1);
+        (*fn)(f_buf, io_base + V_DATA0, (long)len);
+        IO(V_ADDR_H) = (int)((a >> 16) & 1);    /* no increment again */
+        runs++;
+        bytes += len;
+        for (i = 0; i < len; i++)
+            if (f_buf[i] != z_expect(start + i)) {
+                errors++;
+                if (shown < 6) {
+                    shown++;
+                    printf("  op %d: run at %05lx, %d bytes: byte %d read %02x, expected %02x (before %02x, after %02x)\n",
+                           op, a, len, i, f_buf[i], z_expect(start + i),
+                           z_expect(start + i - 1), z_expect(start + i + 1));
+                }
+            }
+    }
+
+    for (k = 0; k < 2; k++)
+        for (i = 0; i < F_AREA; i++) {
+            vera_addr(f_addr(k * F_AREA + i), 0);
+            IO(V_DATA0) = f_keep[k][i];
+        }
+    vera_release();
+
+    printf("  %ld read runs, %ld bytes read, %ld wrong bytes\n", runs, bytes, errors);
+}
+
+/*
  * s. Scope loop: DATA0 reads with auto-increment, nonstop, for watching
  *    J1's CS and RD. Every 256 reads the address is checked; the count
  *    of passes where it stepped is shown at the end.
@@ -1143,6 +1472,9 @@ main()
         printf("  8  Printer handshake (strobe polarity)\n");
         printf("  9  Printer pins (for measuring, nothing connected)\n");
         printf("  p  Mouse pointer: palette and sprite 0\n");
+        printf("  x  Sequential read stress test\n");
+        printf("  z  Driver-like reads: unrolled loop, row writes\n");
+        printf("  f  Random driver-like accesses\n");
         printf("  s  Scope loop: DATA0 reads nonstop\n");
         printf("  r  Reset VERA\n");
         printf("  q  Quit\n");
@@ -1161,6 +1493,9 @@ main()
         case '8': test_lpt_handshake(); break;
         case '9': test_lpt_pins(); break;
         case 'p': case 'P': test_pointer(); break;
+        case 'x': case 'X': test_seq_reads(); break;
+        case 'z': case 'Z': test_driver_reads(); break;
+        case 'f': case 'F': test_random_reads(); break;
         case 's': case 'S': test_scope_loop(); break;
         case 'r': case 'R': reset_vera(); break;
         case 'q': case 'Q':

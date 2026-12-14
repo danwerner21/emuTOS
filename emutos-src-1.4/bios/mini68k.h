@@ -139,6 +139,7 @@ void mini68k_cursor_show(WORD x, WORD y);   /* top left of the 16x16 form */
 void mini68k_cursor_hide(void);
 void mini68k_cursor_form(void);     /* the VDI's mouse form changed */
 extern volatile UBYTE mini68k_vera_busy;    /* direct drawing in progress */
+extern UBYTE mini68k_vera_reads_step;       /* reads of DATA0 advance the address */
 
 /*
  * The 'VERA' cookie points to this, for an fVDI driver that takes over

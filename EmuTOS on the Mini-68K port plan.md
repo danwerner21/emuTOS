@@ -15,7 +15,7 @@ Phases 2 to 4 were written before the VERA card arrived. Their checklists are ke
 | 2. Shadow framebuffer | Done: EmuDesk and EmuCON on the VERA, changed-row copying at the VERA VSYNC (Oct 24, 2026) |
 | 3. Input | Mouse working on the desktop (Oct 24, 2026); keyboard working in EmuTOS (Oct 25, 2026) |
 | 4. Colour and direct | Colour through the shadow copy working (Oct 24, 2026); direct mode working in all three resolutions and the default (Oct 25, 2026) |
-| 5. fVDI | 640×240 and 640×400 at 16 colours working, with the XBIOS palette hook and a first speed pass (Oct 31, 2026). Printer working (Oct 31, 2026). Second speed pass and VERATEST alongside the drivers working (Nov 1, 2026). Open: card read fix, then sequential reads |
+| 5. fVDI | 640×240 and 640×400 at 16 colours working, with the XBIOS palette hook and a first speed pass (Oct 31, 2026). Printer working (Oct 31, 2026). Second speed pass and VERATEST alongside the drivers working (Nov 1, 2026). Read bug fixed by reflashing the VERA with v48.0.1 (Dec 13, 2026). Sequential reads working, one read per loop pass, with a start-up check and a fallback for the old firmware (Dec 2026) |
 
 ## Hardware
 
@@ -33,7 +33,7 @@ Each row is confirmed. The last column says how it shaped the port.
 | Disk | PPIDE: 82C55 at ports `0x44`–`0x47` (A = D0–D7, B = D8–D15, C = address and strobes); DiskIO v2/v3 (also an 82C55) at port `0x20`; Dual-SD (bit-banged SPI) at port `0x08` | Backend under EmuTOS's own IDE driver. Each PPIDE or DiskIO board configured in the BIOS Setup becomes an IDE interface, in Setup order. A Dual-SD board is driven through EmuTOS's SD/MMC driver (socket 0 only). |
 | Floppy | SMC FDC9266 (765 compatible) on the DiskIO at ports `0x36`–`0x38` (board port + `0x16`), polled, no DMA; write-only control latch at `0x38` | Driver ported from the SBC-386EX driver for the same board. Data phase in assembly with interrupts masked (16 µs per byte at 500 kbit/s). 1.44 MB and 720 KB disks read and write. |
 | Clock | DS1302 bit-banged through a latch at port `0x43`; century in BIOS NVRAM byte `0x22` | RTC driver; keeps the BIOS NVRAM checksum valid when the century changes. |
-| Video | VERA card: VERA at ports `0x80`–`0x9F`; the firmware version reads 48.156.1, which looks wrong | The screen for EmuTOS (Phases 2 and 4) and fVDI (Phase 5). Reads of the data ports don't auto-increment on this card (see the README), so the address is written before every read. VSYNC is polled from the timer; the VERA IRQ reaches NS32202 IR0 but isn't used. |
+| Video | VERA card: VERA at ports `0x80`–`0x9F`; firmware v48.0.1 (official X16Community), flashed Dec 13, 2026 with VERAFLSH; it came with a non-standard 48.156.1 whose reads did not auto-increment | The screen for EmuTOS (Phases 2 and 4) and fVDI (Phase 5). The drivers still write the address before every read (needed with the old firmware); sequential reads are next. VSYNC is polled from the timer; the VERA IRQ reaches NS32202 IR0 but isn't used. |
 | Keyboard and mouse | VT82C42 (8042 compatible) on the VERA card, ports `0xA0`–`0xA1` | PS/2 keyboard and mouse, polled from the timer. The card's interrupt jumpers only offer IR0, which the VERA already has. |
 | Printer | PC-style parallel port on the VERA card, ports `0xA4`–`0xA6` | `bios/parport.c`. V1.1 cards need a wire for the strobe (see the README). |
 | Front panel | DSKY: 8279 (8279-5) at ports `0x06`–`0x07`, 2 MHz oscillator; 8 digits, LEDs D1–D32, beeper, keypad. Segment and LED drivers are active low; every 8279 Clear command must carry the all-ones blanking code | `bios/dsky_mini68k.c` shows each boot stage on the digits, so a hang leaves the last stage on the panel. EmuTOS drives the 8279 itself, because it replaces the board BIOS and its DSKY calls (TRAP #8, 24–31, in the DSKY-enabled BIOS 10.3). |
@@ -164,7 +164,7 @@ EmuTOS takes input as Atari keyboard scancodes and relative mouse packets, so th
 - [x] Multi-plane fill patterns, and everything else not native, go through the fallback.
 - [x] Resolution changes switch the VERA at once (direct drawing in the new layout starts straight away).
 - [x] Tested on the board: all three resolutions work (Oct 25, 2026).
-- [ ] Fix the card's read timing, so reads auto-increment and cost half as much. In progress on card V1.1; tracked under Phase 5.
+- [x] Reads auto-increment: the fault was the VERA firmware (48.156.1), fixed by flashing v48.0.1 (Dec 13, 2026). Sequential reads tracked under Phase 5.
 
 The original native driver plan is kept below for reference. Phase 5 carried it out as option B, an fVDI driver, and each item below says where it ended up.
 
@@ -280,4 +280,5 @@ Most of these are small standalone programs that run under the existing monitor 
   - The driver now reads colours back from the VERA's palette, and the saved XBIOS vector has moved to the data section.
 - [ ] Find what zeroes the end of the fVDI driver's BSS after start-up. It's harmless now, since the last BSS variables are scratch row buffers, but something is writing where it shouldn't. Next step: a test driver that prints its BSS address at boot, so VERATEST can watch those bytes.
 - [x] Sound on the VERA PSG (works on the board, Nov 1, 2026). EmuTOS's YM2149 code (`CONF_WITH_YM2149`) runs on emulated registers (`bios/ym_mini68k.c`), played on the PSG from the 200 Hz timer. That gives the bell, the key click, `Dosound` and `Giaccess`, and saves and restores the VERA's address registers instead of waiting for the busy flag. For music, `ZSMPLAY.TTP` plays Commander X16 ZSM chiptunes straight on the PSG: all 16 voices, PSG parts only. Decided against (Nov 1, 2026): a YM2149 card for SNDH files, and VERA PCM behind the Falcon XBIOS sound calls.
-- [ ] Card read-timing fix (V1.1 CS stretch), then sequential reads in the driver: `v_read_run` sets the address once instead of per byte, which halves the cost of every read-modify-write.
+- [x] Read bug: the VERA firmware, fixed by flashing v48.0.1 (Dec 13, 2026); no card change needed.
+- [x] Sequential reads (Dec 2026, working): one read per loop pass; a 16 times unrolled loop (reads about 1.5 µs apart) made the VERA skip a byte now and then, found with a fast-against-slow read check in the driver. fVDI `v_read_run` and EmuTOS `vd_read`/`vd_copy` set the address once when a start-up check shows reads advance it, else fall back. Originally planned as: `v_read_run` sets the address once instead of per byte, which halves the cost of every read-modify-write.

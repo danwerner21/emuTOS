@@ -87,6 +87,13 @@ extern volatile uint8_t *vera_busy;
 void v_begin(void);
 void v_end(void);
 
+/* Non-zero if reads of DATA0 advance the VERA's address, as they should.
+ * The non-standard VERA firmware 48.156.1 doesn't, so the driver checks
+ * at start-up (v_check_read_step()) and falls back to setting the address
+ * before every read. */
+extern uint8_t v_reads_step;
+void v_check_read_step(void);       /* between v_begin() and v_end() */
+
 static inline void v_set_write(uint32_t addr)
 {
     VREG(V_CTRL) = 1;           /* ADDRSEL = 1: ADDR1 */

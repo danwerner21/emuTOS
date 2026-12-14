@@ -153,6 +153,7 @@ static ULONG row_buf[MAX_ROW_BYTES / 4];    /* one converted row */
 #define SPRITE_Y_OFFSET 0           /* sprite lines above the bitmap */
 
 volatile UBYTE mini68k_vera_busy;   /* direct drawing in progress */
+UBYTE mini68k_vera_reads_step;      /* reads of DATA0 advance the address */
 struct mini68k_vera_cookie mini68k_vera_cookie; /* for an fVDI driver */
 static BOOL vera_external;          /* an fVDI driver owns the VERA */
 static volatile WORD sprite_x, sprite_y;
@@ -384,6 +385,20 @@ BOOL mini68k_vera_init(void)
     }
 
     build_tables();
+
+    /* Do reads of DATA0 advance the address, as they should? Two reads
+     * from address 0 with an increment of 1 should leave it at 2. The
+     * non-standard VERA firmware 48.156.1 doesn't; vd_read() and
+     * vd_copy() then set the address before every read. */
+    VERA_REG(VERA_CTRL) = 0;        /* ADDR0 */
+    VERA_REG(VERA_ADDR_H) = VERA_INC1;
+    VERA_REG(VERA_ADDR_M) = 0;
+    VERA_REG(VERA_ADDR_L) = 0;
+    (void)VERA_REG(VERA_DATA0);
+    (void)VERA_REG(VERA_DATA0);
+    mini68k_vera_reads_step = (UBYTE)(VERA_REG(VERA_ADDR_L) == 2 && VERA_REG(VERA_ADDR_M) == 0);
+    VERA_REG(VERA_ADDR_H) = VERA_INC0;
+    KDEBUG(("VERA reads %s the address\n", mini68k_vera_reads_step ? "advance" : "don't advance"));
 
     VERA_REG(VERA_IEN) = 0;         /* VSYNC is polled, IRQ line unused */
     VERA_REG(VERA_ISR) = 0x07;      /* clear old interrupt flags */

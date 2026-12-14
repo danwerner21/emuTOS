@@ -58,12 +58,16 @@ uint16_t screen_width = 640, screen_height = 240;
 uint16_t bytes_per_line = 320;
 
 
-/* Options for FVDI.SYS: "640x400" for the full-height mode */
+/* Options for FVDI.SYS: "640x400" for the full-height mode; "oneread" to
+ * set the VRAM address before every read even when the VERA's reads
+ * advance it (for comparing with sequential reads) */
 static short mode_640x400 = 0;
+static short mode_oneread = 0;
 
 static Option const options[] =
 {
     {"640x400", {&mode_640x400}, 1},
+    {"oneread", {&mode_oneread}, 1},
 };
 
 long check_token(char *token, const char **ptr)
@@ -135,6 +139,9 @@ static long setup_vera(void)
         vera_busy = vera_cookie->busy;
 
     v_begin();
+    v_check_read_step();                /* sequential reads, or one by one */
+    if (mode_oneread)
+        v_reads_step = 0;
     VREG(V_CTRL) = 0;                   /* DCSEL = 0 */
     VREG(V_DC0) = 0x00;                 /* video off while setting up */
     VREG(V_DC1) = 128;                  /* HSCALE 1:1: 640 pixels */

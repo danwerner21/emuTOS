@@ -168,7 +168,7 @@ This builds `engine/fvdi_gnu.prg` (fVDI itself) and `drivers/vera/vera.sys` (the
 **Installing,** on drive C:
 - `fvdi_gnu.prg` goes in `C:\AUTO\` as `FVDI_GNU.PRG`. It must be the only fVDI there, and it must come before any MiNT loader.
 - `vera.sys` goes in `C:\GEMSYS\` as `VERA.SYS`.
-- `drivers/vera/fvdi.sys` goes in the root of C: as `FVDI.SYS`. fVDI looks for it only in the current folder, `C:\` and `A:\`. The driver starts at 640×240; adding `640x400` after `vera.sys` on the driver line selects 640×400.
+- `drivers/vera/fvdi.sys` goes in the root of C: as `FVDI.SYS`. fVDI looks for it in the current folder first, then `C:\` and `A:\`, so **don't leave a copy in `C:\AUTO\`**: one there was read instead of the one in `C:\`, and changes to `C:\FVDI.SYS` then had no effect. The driver starts at 640×240; adding `640x400` after `vera.sys` on the driver line selects 640×400.
 
 fVDI needs the default (direct) EmuTOS build.
 
@@ -194,12 +194,12 @@ fVDI needs the default (direct) EmuTOS build.
 
 ## VERA card read bug
 
-On the current VERA card, **reads of the VERA data ports don't auto-increment the VRAM address.** Reads return the correct byte, and writes auto-increment normally.
+**Fixed (2026-12-13): it was the VERA firmware, not the card.** Reads of the VERA data ports returned the right byte but never advanced the VRAM address; writes advanced it normally.
 
-- **Cause (suspected):** at the VERA's header, CS and RD rise at the same moment. CS comes from the U18 74LS688 address decoder, which includes /IORQ, and RD comes through U7 (74LS244). Both end with the 68008's bus strobes. The VERA handles the end of a read a few of its own 25 MHz clocks later, and seems to need CS still low, and possibly the address still valid, when it does. On the X16, the VERA's home system, the strobe ends while CS and the address are still valid.
-- **Effect on EmuTOS:** the driver writes the VRAM address before every read, so a read costs 2 port accesses instead of 1. Everything works, but whatever reads the screen is slower than it needs to be: console scrolling, saving the screen behind menus and dialogs, transparent and XOR drawing, and the read-back fallback in general. Writes are unaffected.
-- **Fix in progress (card V1.1):** a rework stretches the VERA's CS 50–70 ns past RD using spare gates on the card. The `VERA` decoder output goes through U9B, U9A, U2C, U4C and U4D as a delay chain, and U2D combines the delayed and undelayed signals into the new `VERASEL`, which goes to J1 pin 11. The data buffer enable (U2A) stays on the original signal. If that isn't enough, the next step is to latch A0–A4 with a 74HCT573, enabled by `VERASEL`, so the address stays valid until CS rises.
-- **Testing:** VERATEST test 7 (VRAM access diagnostic) and test 2 (VRAM test) show whether reads auto-increment. EmuTOS needs no change to test the card; once the fix works, the driver will switch to plain sequential reads.
+- **Cause:** the VERA module came with a non-standard firmware that reports version 48.156.1. The official X16Community firmware reports 48.0.1. In the official sources the VERA only drives its data pins while it has recognised a read, and it steps the address on that same signal, so correct read data with no step could only come from the firmware. Two card reworks aimed at bus timing (a CS stretch, then a 74LS573 latch on A0–A4) changed nothing, and VERATEST test b showed reads never stepped, whatever bus cycle came before or after.
+- **Fix:** the official X16Community **v48.0.1** bitstream (https://github.com/X16Community/vera-module/releases/tag/v48.0.1), written from the Mini-68K with `VERAFLSH` (see [Utilities](#utilities)). VERATEST test 1 now reports 48.0.1, and test 7 shows reads auto-incrementing. **No card change is needed:** the CS stretch and the A0–A4 latch can come out of the card design.
+- **Check a VERA:** VERATEST test 1 should report 48.0.1, and test 7 line C should count up from 20 to 2f.
+- **Effect on EmuTOS:** at start-up, EmuTOS and the fVDI driver check whether reads advance the address. If they do, screen reads go in sequence (the address is set once per run), which roughly halves their cost: scrolling, saving the screen behind menus and dialogs, XOR and transparent drawing. With the old 48.156.1 firmware they fall back to setting the address before every read. **The reads must not come too close together:** with a loop unrolled 16 times (reads about 1.5 µs apart) the VERA now and then advanced the address twice for one read, so a byte was skipped and the rest of a screen row moved left; at about 3 µs apart (one read per loop pass) it is clean. In `FVDI.SYS`, the driver option `oneread` forces the old one-byte-at-a-time reads.
 
 Earlier faults on the card, all fixed in V1.1: VERA header address lines A3 and A4 were undriven, the printer port's 74LS138 decoders had a select input grounded, and U1 needed open-collector inverters (74LS06) for the PS/2 lines.
 
@@ -292,10 +292,10 @@ Compared with Rob Gowin's fVDI fork (`xosera` branch):
 | `SECDUMP.C` | Hex dump of a physical sector, with its partition table: `secdump 26` |
 | `VERATEST.C` | VERA card test: registers, VRAM, a 640x400 test card, vertical blank, keyboard and mouse, parallel port, VRAM access diagnostic. Runs under EmuTOS, with or without fVDI: it saves and restores the screen around the tests that overwrite it, and borrows the keyboard controller for the keyboard test |
 | `DSKYTEST.C` | DSKY front panel test: the 8279 and its display RAM, segments, hex digits, LEDs, beeper and keypad: `dskytest` (port 06), or `dskytest -n` to read the status without setting the 8279 up first |
+| `VERAFLSH.C` | VERA firmware flasher, run from EmuCON: `veraflsh id` (flash chip and running version), `veraflsh backup FILE`, `veraflsh program FILE` (checks the bitstream, backs up the old firmware to `VERAOLD.BIN`, erases, programs and verifies), `veraflsh verify FILE`. Needs jumper JP1 on the VERA module fitted while it works; the program asks for it. The new firmware loads at the next power-on |
 
 ## Known bugs and limitations
 
-- **VERA reads don't auto-increment** on the current card. EmuTOS works around it at some cost in speed; see [VERA card read bug](#vera-card-read-bug).
 - **Direct mode doesn't show programs that write to screen memory themselves** (many games and some Line-A programs). Build with `VERA_DIRECT=0` for those.
 - **Colour drawing is slower than mono**, because each byte holds fewer pixels and the read-back fallback converts between bit planes and VERA pixels both ways. Icons and menus in ST low show it most.
 - **Programs that use Atari hardware directly** (sound chip, shifter registers, blitter) don't work. Sound through the XBIOS (`Dosound`, `Giaccess`) does; SNDH music files don't, because they write to the YM2149 directly.
@@ -320,7 +320,6 @@ The detailed plan, with checklists and experiments, is in [EmuTOS on the Mini-68
 Phase 5 is described under [fVDI](#fvdi-the-desktop-at-640400-in-16-colours).
 
 Next steps:
-1. **Card read fix:** finish the V1.1 CS-stretch rework, and the address latch if needed. Then switch the fVDI driver and the EmuTOS read loops to sequential reads, which halves the cost of every screen read.
 
 ## Repository layout
 

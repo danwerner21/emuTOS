@@ -59,9 +59,14 @@ copy_next:
 /*
  * Direct drawing helpers (see vera_direct.c). Writes go through DATA1,
  * whose address (ADDR1) the caller has set with an increment. Reads go
- * through DATA0, with ADDR0 at no increment (the caller has selected ADDR0):
- * on this card reads do not advance the address, so the low (and, every
- * 256 bytes, the middle and bank) address bytes are written before each read.
+ * through DATA0, with ADDR0 at no increment (the caller has selected ADDR0).
+ * With VERA firmware whose reads advance the address, as they should
+ * (mini68k_vera_reads_step, checked at start-up), vd_read and vd_copy set
+ * the address once, with an increment, and read in sequence. The
+ * non-standard firmware 48.156.1 doesn't advance the address on reads: then
+ * the low (and, every 256 bytes, the middle and bank) address bytes are
+ * written before each read. Every reader sets ADDR_H before reading, so
+ * a run may leave ADDR0 with its increment.
  */
 #define VERA_DATA1      0xffff8084
 
@@ -107,6 +112,29 @@ _vd_read:
         move.l  d0,d3
         swap    d3
         and.b   #1,d3                   // bank, no increment
+        tst.b   _mini68k_vera_reads_step
+        jeq     read_slow
+        moveq   #0,d2                   // a run across the 64K boundary
+        move.w  d1,d2                   // goes one by one
+        add.w   d0,d2
+        jcs     read_slow
+        // reads advance the address: set it once, with an increment of 1
+        // (ADDR_L, ADDR_M, then ADDR_H)
+        move.b  d0,(a1)
+        move.w  d0,d2
+        lsr.w   #8,d2
+        move.b  d2,VERA_ADDR_M
+        move.b  d3,d2
+        or.b    #0x10,d2
+        move.b  d2,VERA_ADDR_H
+        and.l   #0xffff,d1              // count - 1, as a long
+read_fast:                              // one byte a loop, not faster:
+        move.b  (a2),(a0)+              // reads about 1.5 us apart
+        subq.l  #1,d1                   // sometimes advanced the
+        jcc     read_fast               // address twice (skipped a byte)
+        // ADDR0 keeps its increment: every reader sets ADDR_H first
+        jra     read_done
+read_slow:
         move.b  d3,VERA_ADDR_H
         move.w  d0,d2
         lsr.w   #8,d2
@@ -142,6 +170,29 @@ _vd_copy:
         move.l  d0,d3
         swap    d3
         and.b   #1,d3                   // bank, no increment
+        tst.b   _mini68k_vera_reads_step
+        jeq     vcopy_slow
+        moveq   #0,d2                   // a run across the 64K boundary
+        move.w  d1,d2                   // goes one by one
+        add.w   d0,d2
+        jcs     vcopy_slow
+        // reads advance the address: set it once, with an increment of 1
+        // (ADDR_L, ADDR_M, then ADDR_H)
+        move.b  d0,(a0)
+        move.w  d0,d2
+        lsr.w   #8,d2
+        move.b  d2,VERA_ADDR_M
+        move.b  d3,d2
+        or.b    #0x10,d2
+        move.b  d2,VERA_ADDR_H
+        and.l   #0xffff,d1              // count - 1, as a long
+vcopy_fast:                             // spaced like read_fast
+        move.b  (a1),(a2)
+        subq.l  #1,d1
+        jcc     vcopy_fast
+        // ADDR0 keeps its increment: every reader sets ADDR_H first
+        jra     vcopy_done
+vcopy_slow:
         move.b  d3,VERA_ADDR_H
         move.w  d0,d2
         lsr.w   #8,d2

@@ -20,9 +20,10 @@
  * In ST high, the layouts are identical, byte for byte.
  *
  * Port use: writes go through DATA1, with ADDR1 set by vd_set_write().
- * Reads go through DATA0, with ADDR0 in bank 0 and no increment: on this
- * card data reads do not advance the address, so the address is written
- * before each read (vd_read_byte(), vd_read()).
+ * Reads go through DATA0, with ADDR0 left at no increment. vd_read_byte()
+ * writes the address before its read; vd_read() and vd_copy() read in
+ * sequence when the VERA's reads advance the address
+ * (mini68k_vera_reads_step), and set it before each read otherwise.
  *
  * Each drawing operation is bracketed by vd_begin() and vd_end(). While
  * one is in progress (mini68k_vera_busy), the VBL leaves the VERA alone:

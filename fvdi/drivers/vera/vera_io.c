@@ -31,15 +31,44 @@ void v_end(void)
         mouse_apply_pending();  /* a pointer move that came in meanwhile */
 }
 
+#define REP16(s)    s s s s s s s s s s s s s s s s
+
+uint8_t v_reads_step;
+
+/* Do reads of DATA0 advance the address? Two reads from VRAM address 0,
+ * with an increment of 1, should leave the address at 2. */
+void v_check_read_step(void)
+{
+    uint8_t b;
+
+    VREG(V_CTRL) = 0;                   /* ADDR0 */
+    VREG(V_ADDR_H) = 0x10;              /* increment 1, bank 0 */
+    VREG(V_ADDR_M) = 0;
+    VREG(V_ADDR_L) = 0;
+    b = VREG(V_DATA0);
+    b = VREG(V_DATA0);
+    (void)b;
+    v_reads_step = (VREG(V_ADDR_L) == 2 && VREG(V_ADDR_M) == 0);
+    VREG(V_ADDR_H) = 0;                 /* back to no increment */
+}
+
 /*
  * The runs below carry all the bytes of the bigger drawing calls, so they
  * are in assembler. Arguments are all longs, on the stack; d0-d1/a0-a1
  * are free to use, as in gcc's calling convention.
  *
- * v_read_run(dst, addr, count): read count bytes from VRAM. The VERA's
- * low address byte is written before each read (on this card, reads do
- * not advance the address); the middle byte and the bank bit when the
- * run crosses into the next 256-byte page.
+ * v_read_run(dst, addr, count): read count bytes from VRAM.
+ * - Reads that advance the address (v_reads_step): the address is set
+ *   once, with an increment of 1, and the bytes are read one to a loop.
+ *   The loop must not be faster: with reads about 1.5 us apart (the
+ *   loop unrolled 16 times) the VERA now and then advanced the address
+ *   twice for one read, so a byte was skipped (Dec 2026, firmware
+ *   48.0.1); about 3 us apart it was clean. ADDR0 is left with its
+ *   increment; v_read() and the line code set ADDR_H (no increment)
+ *   before they read. A run across the 64K boundary goes one by one.
+ * - Otherwise (VERA firmware 48.156.1): the low address byte is written
+ *   before each read; the middle byte and the bank bit when the run
+ *   crosses into the next 256-byte page.
  */
 __asm__(
     "    .text\n"
@@ -50,10 +79,33 @@ __asm__(
     "    move.l  20(%sp),%a0\n"             /* dst */
     "    move.l  24(%sp),%d0\n"             /* addr: low byte in d0.b */
     "    move.l  28(%sp),%d1\n"             /* count */
-    "    beq.s   9f\n"
+    "    jbeq    9f\n"
     "    lea     0xffff8080,%a1\n"          /* ADDR_L; ADDR_M, ADDR_H follow */
     "    lea     3(%a1),%a2\n"              /* DATA0 */
+    "    tst.b   _v_reads_step\n"
+    "    jbeq    0f\n"
+    "    move.l  %d0,%d2\n"                  /* across the 64K boundary? */
+    "    and.l   #0xffff,%d2\n"
+    "    add.l   %d1,%d2\n"
+    "    cmp.l   #0x10000,%d2\n"
+    "    jbhi    0f\n"
+    /* sequential: ADDR_L, ADDR_M, then ADDR_H with the increment */
     "    move.l  %d0,%d2\n"
+    "    swap    %d2\n"
+    "    and.b   #1,%d2\n"
+    "    or.b    #0x10,%d2\n"
+    "    move.w  %d0,%d4\n"
+    "    lsr.w   #8,%d4\n"
+    "    move.b  %d0,(%a1)\n"
+    "    move.b  %d4,1(%a1)\n"
+    "    move.b  %d2,2(%a1)\n"              /* bank, increment 1 */
+    "    jbra    15f\n"
+    "14: move.b  (%a2),(%a0)+\n"              /* one byte a loop: see above */
+    "15: subq.l  #1,%d1\n"
+    "    jbcc    14b\n"
+    "    jbra    9f\n"
+    /* one by one */
+    "0:  move.l  %d0,%d2\n"
     "    swap    %d2\n"
     "    and.b   #1,%d2\n"
     "    move.b  %d2,2(%a1)\n"              /* bank, no increment */
@@ -90,7 +142,6 @@ __asm__(
  * by v_set_write(). v_fill_run(value, count): count copies of value.
  * Both 16 bytes to a loop.
  */
-#define REP16(s)    s s s s s s s s s s s s s s s s
 __asm__(
     "    .text\n"
     "    .even\n"
